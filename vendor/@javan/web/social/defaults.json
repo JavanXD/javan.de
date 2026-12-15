@@ -39,6 +39,8 @@
       "domain": "projects.javan.de",
       "title": "Javan Rasokat — Open Source Projects & Security Tools",
       "description": "Explore Javan Rasokat’s portfolio of open-source repositories, security research, smart-home automations, developer tools, workshops, web experiments, and public websites since 2010.",
+      "cardTitle": "Open source projects & security tools",
+      "cardDescription": "Repositories, security research, smart-home automations, developer tools and workshops since 2010.",
       "accent": "#d4a574",
       "imagePath": "/og-image.png"
     },

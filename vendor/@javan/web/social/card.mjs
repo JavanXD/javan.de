@@ -1,10 +1,13 @@
 /**
  * Shared 1200×630 Open Graph / WhatsApp share card for *.javan.de.
  * Dark arcade + bronze grid; sites fill title, description, chip, accent.
+ * Text is drawn as paths from the bundled fonts (./glyphs.mjs, ./fonts), so the
+ * card renders identically on every machine without system fonts.
  */
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import defaults from "./defaults.json" with { type: "json" };
+import { loadFont, measure, textPath, wrapByWidth } from "./glyphs.mjs";
 
 export const OG_WIDTH = defaults.ogWidth;
 export const OG_HEIGHT = defaults.ogHeight;
@@ -44,15 +47,6 @@ export function wrapText(value, maximumCharacters, maximumLines) {
   return lines;
 }
 
-function textLines(lines, { x, y, size, lineHeight, weight = 400, fill = "#f4f1e9" }) {
-  return lines
-    .map(
-      (line, index) =>
-        `<text x="${x}" y="${y + index * lineHeight}" fill="${fill}" font-family="Arial, Helvetica, sans-serif" font-size="${size}" font-weight="${weight}">${escapeXml(line)}</text>`,
-    )
-    .join("");
-}
-
 /**
  * @param {object} options
  * @param {string} [options.hostKey] key in defaults.hosts
@@ -68,8 +62,9 @@ export function resolveCardOptions(options = {}) {
   if (options.hostKey && !host) {
     throw new Error(`Unknown social hostKey: ${options.hostKey}`);
   }
-  const title = options.title ?? host?.title ?? "Javan Rasokat";
-  const description = options.description ?? host?.description ?? "";
+  // cardTitle / cardDescription: shorter copy for the image when the page title is long.
+  const title = options.title ?? host?.cardTitle ?? host?.title ?? "Javan Rasokat";
+  const description = options.description ?? host?.cardDescription ?? host?.description ?? "";
   const chip = (options.chip ?? host?.chip ?? "home").toUpperCase();
   const accent = options.accent ?? host?.accent ?? "#d4a574";
   const domain = (options.domain ?? host?.domain ?? "javan.de").toUpperCase();
@@ -77,41 +72,117 @@ export function resolveCardOptions(options = {}) {
   return { title, description, chip, accent, domain, siteName, host };
 }
 
+/* Layout: 1200×630, frame inset 36px, content inset 100px (64px inside the frame). */
+const FRAME = 36;
+const PAD = 100;
+const CONTENT_WIDTH = 860;
+const TITLE_SIZES = [68, 62, 56, 50];
+const COLORS = { bg: "#050505", text: "#f4f1e9", muted: "#aaa69e", body: "#c9c4ba", ink: "#111111" };
+
+/** Title: the largest size that fits in two lines, else three lines at the smallest. */
+function layoutTitle(font, title) {
+  for (const size of TITLE_SIZES) {
+    const { lines, truncated } = wrapByWidth(font, title, { size, width: CONTENT_WIDTH, maxLines: 2 });
+    if (!truncated) return { lines, size };
+  }
+  const size = TITLE_SIZES[TITLE_SIZES.length - 1];
+  return { ...wrapByWidth(font, title, { size, width: CONTENT_WIDTH, maxLines: 3 }), size };
+}
+
 export function renderShareCardSvg(options = {}) {
   const { title, description, chip, accent, domain } = resolveCardOptions(options);
-  const titleLines = wrapText(title, 22, 2);
-  const descriptionLines = wrapText(description, 52, 3);
-  const titleY = titleLines.length === 1 ? 268 : 228;
-  const descriptionY = titleLines.length === 1 ? 348 : 378;
+  const display = loadFont("display");
+  const sans = loadFont("sans");
+  const mono = loadFont("mono");
+  const a = escapeXml(accent);
+  const bottom = OG_HEIGHT - FRAME - 64; // baseline row of the footer pill
+
+  // Chip row
+  const chipSize = 18;
+  const chipBaseline = PAD + 14;
+  const chipPath = textPath(mono, chip, { x: PAD + 28, y: chipBaseline, size: chipSize, letterSpacing: 3.5 });
+  const ruleY = chipBaseline + 30;
+
+  // Title
+  const titleLayout = layoutTitle(display, title);
+  const titleLineHeight = Math.round(titleLayout.size * 1.1);
+  const titleTop = ruleY + 40;
+  const titleFirstBaseline = titleTop + Math.round(titleLayout.size * 0.92);
+  const titlePath = titleLayout.lines
+    .map((line, i) =>
+      textPath(display, line, { x: PAD - 3, y: titleFirstBaseline + i * titleLineHeight, size: titleLayout.size }),
+    )
+    .join("");
+  const titleBottom = titleFirstBaseline + (titleLayout.lines.length - 1) * titleLineHeight;
+
+  // Description: fill the space between title and footer, at most three lines.
+  const descSize = 26;
+  const descLineHeight = 38;
+  const descFirstBaseline = titleBottom + 26 + descLineHeight;
+  const room = Math.floor((bottom - 52 - descFirstBaseline) / descLineHeight) + 1;
+  const descMax = Math.max(0, Math.min(3, room));
+  const descLines = descMax
+    ? wrapByWidth(sans, description, { size: descSize, width: 760, maxLines: descMax }).lines
+    : [];
+  const descPath = descLines
+    .map((line, i) => textPath(sans, line, { x: PAD, y: descFirstBaseline + i * descLineHeight, size: descSize }))
+    .join("");
+
+  // Footer: domain pill left, JAVAN.DE right, on one baseline.
+  const pillSize = 17;
+  const pillSpacing = 1.5;
+  const pillTextWidth = measure(mono, domain, pillSize, pillSpacing);
+  const pillHeight = 46;
+  const pillTop = bottom - 30;
+  const pillPath = textPath(mono, domain, { x: PAD + 22, y: pillTop + 29, size: pillSize, letterSpacing: pillSpacing });
+  const brand = "JAVAN.DE";
+  const brandSize = 16;
+  const brandSpacing = 2.5;
+  const brandWidth = measure(mono, brand, brandSize, brandSpacing);
+  const brandPath = textPath(mono, brand, {
+    x: OG_WIDTH - PAD - brandWidth,
+    y: pillTop + 29,
+    size: brandSize,
+    letterSpacing: brandSpacing,
+  });
+
+  const inner = OG_WIDTH - FRAME * 2;
+  const innerHeight = OG_HEIGHT - FRAME * 2;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg width="${OG_WIDTH}" height="${OG_HEIGHT}" viewBox="0 0 ${OG_WIDTH} ${OG_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
+  <title>${escapeXml(title)}</title>
   <defs>
-    <radialGradient id="glow" cx="82%" cy="18%" r="70%">
-      <stop offset="0" stop-color="${escapeXml(accent)}" stop-opacity="0.2"/>
-      <stop offset="1" stop-color="#050505" stop-opacity="0"/>
+    <radialGradient id="glow" cx="84%" cy="16%" r="70%">
+      <stop offset="0" stop-color="${a}" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="${COLORS.bg}" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="warm" cx="10%" cy="90%" r="50%">
+    <radialGradient id="warm" cx="8%" cy="92%" r="50%">
       <stop offset="0" stop-color="#ffd400" stop-opacity="0.07"/>
-      <stop offset="1" stop-color="#050505" stop-opacity="0"/>
+      <stop offset="1" stop-color="${COLORS.bg}" stop-opacity="0"/>
     </radialGradient>
-    <pattern id="grid" width="44" height="44" patternUnits="userSpaceOnUse">
+    <pattern id="grid" x="${FRAME}" y="${FRAME}" width="44" height="44" patternUnits="userSpaceOnUse">
       <path d="M44 0H0V44" fill="none" stroke="#ffffff" stroke-opacity="0.035" stroke-width="1"/>
     </pattern>
+    <linearGradient id="gridFade" x1="0" x2="1" y1="0" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="1"/>
+    </linearGradient>
+    <mask id="gridMask"><rect x="${FRAME}" y="${FRAME}" width="${inner}" height="${innerHeight}" fill="url(#gridFade)"/></mask>
   </defs>
-  <rect width="${OG_WIDTH}" height="${OG_HEIGHT}" fill="#050505"/>
+  <rect width="${OG_WIDTH}" height="${OG_HEIGHT}" fill="${COLORS.bg}"/>
   <rect width="${OG_WIDTH}" height="${OG_HEIGHT}" fill="url(#glow)"/>
   <rect width="${OG_WIDTH}" height="${OG_HEIGHT}" fill="url(#warm)"/>
-  <rect x="620" width="580" height="${OG_HEIGHT}" fill="url(#grid)"/>
-  <path d="M52 52H1148V578H52Z" fill="none" stroke="#ffffff" stroke-opacity="0.1"/>
-  <path d="M52 118H760" stroke="${escapeXml(accent)}" stroke-opacity="0.65"/>
-  <rect x="52" y="84" width="10" height="10" fill="${escapeXml(accent)}"/>
-  <text x="82" y="96" fill="#aaa69e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" letter-spacing="3">${escapeXml(chip)}</text>
-  ${textLines(titleLines, { x: 52, y: titleY, size: 64, lineHeight: 72, weight: 800 })}
-  ${textLines(descriptionLines, { x: 56, y: descriptionY, size: 24, lineHeight: 36, fill: "#aaa69e" })}
-  <rect x="52" y="500" width="280" height="44" rx="2" fill="${escapeXml(accent)}"/>
-  <text x="72" y="530" fill="#111111" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700">${escapeXml(domain)}</text>
-  <text x="1144" y="530" text-anchor="end" fill="${escapeXml(accent)}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" letter-spacing="2">JAVAN.DE</text>
+  <rect x="${FRAME}" y="${FRAME}" width="${inner}" height="${innerHeight}" fill="url(#grid)" mask="url(#gridMask)"/>
+  <rect x="${FRAME + 0.5}" y="${FRAME + 0.5}" width="${inner - 1}" height="${innerHeight - 1}" fill="none" stroke="#ffffff" stroke-opacity="0.1"/>
+  <rect x="${PAD}" y="${chipBaseline - 12}" width="11" height="11" fill="${a}"/>
+  <path d="${chipPath}" fill="${COLORS.muted}"/>
+  <path d="M${PAD} ${ruleY + 0.5}H${PAD + 620}" stroke="${a}" stroke-opacity="0.55"/>
+  <path d="${titlePath}" fill="${COLORS.text}"/>
+  <path d="${descPath}" fill="${COLORS.body}" fill-opacity="0.82"/>
+  <rect x="${PAD}" y="${pillTop}" width="${Math.ceil(pillTextWidth + 44)}" height="${pillHeight}" rx="3" fill="${a}"/>
+  <path d="${pillPath}" fill="${COLORS.ink}"/>
+  <path d="${brandPath}" fill="${a}"/>
 </svg>`;
 }
 
